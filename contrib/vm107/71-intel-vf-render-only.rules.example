@@ -1,0 +1,4 @@
+# Optional Mesa 26.0.8 render-only VF display-enumeration workaround.
+# Review the PCI address. Preserve render-node access for the desktop user.
+# Sort after 70-uaccess.rules and before 73-seat-late.rules.
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*", KERNELS=="0000:01:00.0", ATTRS{vendor}=="0x8086", TAG-="uaccess", MODE:="0600", GROUP:="root"
