@@ -136,6 +136,7 @@ static SymTabRec Chipsets[] = {
 static const OptionInfoRec Options[] = {
     {OPTION_SW_CURSOR, "SWcursor", OPTV_BOOLEAN, {0}, FALSE},
     {OPTION_DEVICE_PATH, "kmsdev", OPTV_STRING, {0}, FALSE},
+    {OPTION_RENDER_NODE, "RenderNode", OPTV_STRING, {0}, FALSE},
     {OPTION_SHADOW_FB, "ShadowFB", OPTV_BOOLEAN, {0}, FALSE},
     {OPTION_ACCEL_METHOD, "AccelMethod", OPTV_STRING, {0}, FALSE},
     {OPTION_PAGEFLIP, "PageFlip", OPTV_BOOLEAN, {0}, FALSE},
@@ -511,6 +512,7 @@ GetRec(ScrnInfoPtr pScrn)
         return TRUE;
 
     pScrn->driverPrivate = xnfcalloc(sizeof(modesettingRec), 1);
+    modesettingPTR(pScrn)->render_fd = -1;
 
     return TRUE;
 }
@@ -564,12 +566,25 @@ dispatch_dirty_region(ScrnInfoPtr scrn, xf86CrtcPtr crtc,
         if (!clip)
             return -ENOMEM;
 
+#ifdef GLAMOR_HAS_GBM
+        /* Download through GBM's synchronized mapping, then let KMS consume
+         * its own CPU-visible buffer instead of reading an Intel BO raw. */
+        if (ms->drmmode.separate_render && fb_id == ms->drmmode.fb_id) {
+            if (!drmmode_copy_front_bo(&ms->drmmode)) {
+                free(clip);
+                return -EIO;
+            }
+        }
+#endif
         /* Rotate and copy rects into clips */
         for (i = 0; i < num_cliprects; i++, rect++)
 	    rotate_clip(pixmap, rect, &clip[i], crtc->rotation);
 
         /* TODO query connector property to see if this is needed */
-        ret = drmModeDirtyFB(ms->fd, fb_id, clip, num_cliprects);
+        if (ms->drmmode.separate_render)
+            ret = drmModeDirtyFB(ms->fd, fb_id, NULL, 0);
+        else
+            ret = drmModeDirtyFB(ms->fd, fb_id, clip, num_cliprects);
 
         /* if we're swamping it with work, try one at a time */
         if (ret == -EINVAL) {
@@ -740,6 +755,11 @@ msBlockHandler(ScreenPtr pScreen, void *timeout)
     pScreen->BlockHandler(pScreen, timeout);
     ms->BlockHandler = pScreen->BlockHandler;
     pScreen->BlockHandler = msBlockHandler;
+#ifdef GLAMOR_HAS_GBM
+    /* The scanout device cannot implicitly wait on the render GPU's queue. */
+    if (ms->drmmode.separate_render && ms->drmmode.glamor)
+        ms->glamor.finish(pScreen);
+#endif
     if (pScreen->isGPU && !ms->drmmode.reverse_prime_offload_mode)
         dispatch_secondary_dirty(pScreen);
     else if (ms->dirty_enabled)
@@ -919,6 +939,8 @@ FreeRec(ScrnInfoPtr pScrn)
         }
     }
     pScrn->driverPrivate = NULL;
+    if (ms->render_fd >= 0)
+        close(ms->render_fd);
     free(ms->drmmode.Options);
     free(ms);
 
@@ -981,9 +1003,28 @@ try_enable_glamor(ScrnInfoPtr pScrn)
     }
 
     if (load_glamor(pScrn)) {
-        if (ms->glamor.egl_init(pScrn, ms->fd)) {
+        const char *render_node = xf86GetOptValString(ms->drmmode.Options,
+                                                     OPTION_RENDER_NODE);
+        int egl_fd = ms->fd;
+        if (render_node) {
+            ms->render_fd = open(render_node, O_RDWR | O_CLOEXEC);
+            if (ms->render_fd < 0 ||
+                drmGetNodeTypeFromFd(ms->render_fd) != DRM_NODE_RENDER) {
+                xf86DrvMsg(pScrn->scrnIndex, X_ERROR,
+                           "Invalid RenderNode %s: %s\n", render_node,
+                           strerror(errno));
+                return;
+            }
+            egl_fd = ms->render_fd;
+        }
+        if (ms->glamor.egl_init(pScrn, egl_fd)) {
             xf86DrvMsg(pScrn->scrnIndex, X_INFO, "glamor initialized\n");
             ms->drmmode.glamor = TRUE;
+            ms->drmmode.separate_render = render_node != NULL;
+            if (render_node)
+                xf86DrvMsg(pScrn->scrnIndex, X_INFO,
+                           "Split rendering: Glamor/DRI3 on %s; KMS on fd %d\n",
+                           render_node, ms->fd);
         } else {
             xf86DrvMsg(pScrn->scrnIndex, X_INFO,
                        "glamor initialization failed\n");
@@ -1209,6 +1250,12 @@ PreInit(ScrnInfoPtr pScrn, int flags)
     }
 
     try_enable_glamor(pScrn);
+    if (xf86GetOptValString(ms->drmmode.Options, OPTION_RENDER_NODE) &&
+        !ms->drmmode.glamor) {
+        xf86DrvMsg(pScrn->scrnIndex, X_ERROR,
+                   "Requested RenderNode could not initialize hardware Glamor\n");
+        return FALSE;
+    }
 
     if (!ms->drmmode.glamor) {
         Bool prefer_shadow = TRUE;
@@ -1251,6 +1298,9 @@ PreInit(ScrnInfoPtr pScrn, int flags)
 
     ms->drmmode.pageflip =
         xf86ReturnOptValBool(ms->drmmode.Options, OPTION_PAGEFLIP, TRUE);
+    /* Client pixmaps need not have a layout the separate KMS device accepts. */
+    if (ms->drmmode.separate_render)
+        ms->drmmode.pageflip = FALSE;
 
     pScrn->capabilities = 0;
     ret = drmGetCap(ms->fd, DRM_CAP_PRIME, &value);

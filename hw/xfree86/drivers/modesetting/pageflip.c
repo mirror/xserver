@@ -311,7 +311,7 @@ ms_do_pageflip(ScreenPtr screen,
     ScrnInfoPtr scrn = xf86ScreenToScrn(screen);
     modesettingPtr ms = modesettingPTR(scrn);
     xf86CrtcConfigPtr config = XF86_CRTC_CONFIG_PTR(scrn);
-    drmmode_bo new_front_bo;
+    drmmode_bo new_front_bo = {0};
     uint32_t flags;
     int i;
     struct ms_flipdata *flipdata;

@@ -1061,9 +1061,9 @@ ms_dri2_screen_init(ScreenPtr screen)
     }
 
     memset(&info, '\0', sizeof(info));
-    info.fd = ms->fd;
+    info.fd = ms->render_fd >= 0 ? ms->render_fd : ms->fd;
     info.driverName = NULL; /* Compat field, unused. */
-    info.deviceName = drmGetDeviceNameFromFd(ms->fd);
+    info.deviceName = drmGetDeviceNameFromFd2(info.fd);
 
     info.version = 9;
     info.CreateBuffer = ms_dri2_create_buffer;

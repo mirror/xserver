@@ -107,6 +107,7 @@ typedef struct {
     OptionInfoPtr Options;
 
     Bool glamor;
+    Bool separate_render;
     Bool shadow_enable;
     Bool shadow_enable2;
     /** Is Option "PageFlip" enabled? */
@@ -273,6 +274,7 @@ Bool drmmode_is_format_supported(ScrnInfoPtr scrn, uint32_t format,
 int drmmode_bo_import(drmmode_ptr drmmode, drmmode_bo *bo,
                       uint32_t *fb_id);
 int drmmode_bo_destroy(drmmode_ptr drmmode, drmmode_bo *bo);
+Bool drmmode_copy_front_bo(drmmode_ptr drmmode);
 uint32_t drmmode_bo_get_pitch(drmmode_bo *bo);
 uint32_t drmmode_bo_get_handle(drmmode_bo *bo);
 Bool drmmode_glamor_handle_new_screen_pixmap(drmmode_ptr drmmode);

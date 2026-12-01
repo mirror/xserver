@@ -1028,10 +1028,48 @@ drmmode_bo_map(drmmode_ptr drmmode, drmmode_bo *bo)
     return bo->dumb->ptr;
 }
 
+Bool
+drmmode_copy_front_bo(drmmode_ptr drmmode)
+{
+#ifdef GLAMOR_HAS_GBM
+    drmmode_bo *bo = &drmmode->front_bo;
+    uint32_t stride;
+    void *map_data = NULL;
+    void *source;
+    unsigned y;
+    unsigned row_bytes = bo->width * ((drmmode->kbpp + 7) / 8);
+
+    if (!drmmode->separate_render || !bo->gbm || !bo->dumb || !bo->dumb->ptr)
+        return FALSE;
+    source = gbm_bo_map(bo->gbm, 0, 0, bo->width, bo->height,
+                        GBM_BO_TRANSFER_READ, &stride, &map_data);
+    if (!source)
+        return FALSE;
+    if (stride < row_bytes || bo->dumb->pitch < row_bytes) {
+        gbm_bo_unmap(bo->gbm, map_data);
+        return FALSE;
+    }
+    for (y = 0; y < bo->height; y++)
+        memcpy((char *)bo->dumb->ptr + y * bo->dumb->pitch,
+               (char *)source + y * stride, row_bytes);
+    gbm_bo_unmap(bo->gbm, map_data);
+    return TRUE;
+#else
+    return FALSE;
+#endif
+}
+
 int
 drmmode_bo_import(drmmode_ptr drmmode, drmmode_bo *bo,
                   uint32_t *fb_id)
 {
+#ifdef GLAMOR_HAS_GBM
+    if (drmmode->separate_render && bo->gbm) {
+        return drmModeAddFB(drmmode->fd, bo->width, bo->height,
+                            drmmode->scrn->depth, drmmode->kbpp,
+                            bo->dumb->pitch, bo->dumb->handle, fb_id);
+    }
+#endif
 #ifdef GBM_BO_WITH_MODIFIERS
     modesettingPtr ms = modesettingPTR(drmmode->scrn);
     if (bo->gbm && ms->kms_has_modifiers &&
@@ -1082,6 +1120,9 @@ drmmode_create_bo(drmmode_ptr drmmode, drmmode_bo *bo,
     bo->height = height;
 
 #ifdef GLAMOR_HAS_GBM
+    /* Resize transfers both old allocations to a saved copy. */
+    if (drmmode->separate_render)
+        bo->dumb = NULL;
     if (drmmode->glamor) {
 #ifdef GBM_BO_WITH_MODIFIERS
         uint32_t num_modifiers;
@@ -1102,6 +1143,21 @@ drmmode_create_bo(drmmode_ptr drmmode, drmmode_bo *bo,
         default:
             format = GBM_FORMAT_ARGB8888;
             break;
+        }
+
+        /* Render on Intel, but keep scanout in the display driver's domain. */
+        if (drmmode->separate_render) {
+            bo->gbm = gbm_bo_create(drmmode->gbm, width, height, format,
+                                   GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
+            if (!bo->gbm)
+                return FALSE;
+            bo->dumb = dumb_bo_create(drmmode->fd, width, height, bpp);
+            if (!bo->dumb || dumb_bo_map(drmmode->fd, bo->dumb)) {
+                drmmode_bo_destroy(drmmode, bo);
+                return FALSE;
+            }
+            bo->used_modifiers = FALSE;
+            return TRUE;
         }
 
 #ifdef GBM_BO_WITH_MODIFIERS

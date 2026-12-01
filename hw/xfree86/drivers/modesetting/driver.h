@@ -52,6 +52,7 @@ struct ms_vrr_priv {
 typedef enum {
     OPTION_SW_CURSOR,
     OPTION_DEVICE_PATH,
+    OPTION_RENDER_NODE,
     OPTION_SHADOW_FB,
     OPTION_ACCEL_METHOD,
     OPTION_PAGEFLIP,
@@ -94,6 +95,7 @@ struct ms_drm_queue {
 
 typedef struct _modesettingRec {
     int fd;
+    int render_fd;
     Bool fd_passed;
 
     int Chipset;
